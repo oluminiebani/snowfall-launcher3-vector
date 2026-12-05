@@ -2,8 +2,7 @@ package com.snowfall.launcher;
 
 import android.app.Activity;
 import android.content.Context;
-import android.hardware.SensorManager;
-import android.os.Bundle;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
@@ -28,7 +27,6 @@ public class SnowfallHook implements IXposedHookLoadPackage {
         GLog.i(TAG, "loaded in package=" + lpparam.packageName + " process=" + lpparam.processName);
         hookActivityLifecycle(lpparam);
         hookLauncherSpecific(lpparam);
-        hookWorkspacePageChanges(lpparam);
     }
 
     private boolean isTargetPackage(String pkg) {
@@ -42,17 +40,43 @@ public class SnowfallHook implements IXposedHookLoadPackage {
                 "com.android.launcher3.Launcher",
                 "com.android.launcher3.uioverrides.QuickstepLauncher",
                 "com.android.launcher3.Launcher3QuickStep",
-                "com.android.searchlauncher.SearchLauncher"
+                "com.android.searchlauncher.SearchLauncher",
+                "com.android.launcher3.views.BaseDragLayer"
         };
         for (String clsName : candidates) {
             try {
                 Class<?> cls = XposedHelpers.findClassIfExists(clsName, lpparam.classLoader);
                 if (cls == null) continue;
+                hookDispatchTouch(cls);
                 hookLifecycleMethods(cls);
                 GLog.i(TAG, "hooked launcher class " + clsName);
             } catch (Throwable t) {
                 GLog.e(TAG, "skip hook class " + clsName, t);
             }
+        }
+    }
+
+    private void hookDispatchTouch(Class<?> cls) {
+        try {
+            XposedBridge.hookAllMethods(cls, "dispatchTouchEvent", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        Activity a = findActivity(param.thisObject);
+                        if (a == null) return;
+                        LauncherState s = stateFor(a);
+                        if (s == null) return;
+                        Object ev = param.args != null && param.args.length > 0 ? param.args[0] : null;
+                        if (ev instanceof MotionEvent) {
+                            s.onTouch((MotionEvent) ev);
+                        }
+                    } catch (Throwable ignored) {
+                        // never break touch dispatch
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            GLog.e(TAG, "hookDispatchTouch failed for " + cls.getName(), t);
         }
     }
 
@@ -98,54 +122,10 @@ public class SnowfallHook implements IXposedHookLoadPackage {
                     }
                 }
             });
-            XposedBridge.hookAllMethods(activityClass, "dispatchTouchEvent", new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    try {
-                        Activity a = asLauncherActivity(param.thisObject);
-                        if (a == null) return;
-                        LauncherState s = stateFor(a);
-                        if (s == null) return;
-                        Object ev = param.args != null && param.args.length > 0 ? param.args[0] : null;
-                        if (ev instanceof android.view.MotionEvent) {
-                            s.onTouch((android.view.MotionEvent) ev);
-                        }
-                    } catch (Throwable t) {
-                        // never break touch dispatch
-                    }
-                }
-            });
+            hookDispatchTouch(activityClass);
             GLog.i(TAG, "hooked Activity lifecycle/dispatchTouchEvent");
         } catch (Throwable t) {
             GLog.e(TAG, "hookActivityLifecycle failed", t);
-        }
-    }
-
-    private void hookWorkspacePageChanges(final XC_LoadPackage.LoadPackageParam lpparam) {
-        try {
-            Class<?> workspace = XposedHelpers.findClassIfExists("com.android.launcher3.Workspace", lpparam.classLoader);
-            if (workspace == null) return;
-            XC_MethodHook pageHook = new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    try {
-                        if (!(param.thisObject instanceof View)) return;
-                        Context ctx = ((View) param.thisObject).getContext();
-                        if (!(ctx instanceof Activity)) return;
-                        Activity a = asLauncherActivity(ctx);
-                        if (a == null) return;
-                        LauncherState s = stateFor(a);
-                        if (s != null) s.onPageChanged(a);
-                    } catch (Throwable ignored) {
-                    }
-                }
-            };
-            for (String m : new String[]{"onPageEndTransition", "snapToPage", "onPageEndMoving", "onScrollChanged"}) {
-                try { XposedBridge.hookAllMethods(workspace, m, pageHook); } catch (Throwable ignored) {}
-            }
-            GLog.i(TAG, "hooked Workspace page changes");
-        } catch (Throwable t) {
-            GLog.e(TAG, "hookWorkspacePageChanges failed", t);
         }
     }
 
@@ -177,6 +157,18 @@ public class SnowfallHook implements IXposedHookLoadPackage {
         return null;
     }
 
+    private Activity findActivity(Object obj) {
+        Activity a = asLauncherActivity(obj);
+        if (a != null) return a;
+        if (obj instanceof View) {
+            try {
+                Context ctx = ((View) obj).getContext();
+                if (ctx instanceof Activity) return asLauncherActivity(ctx);
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
     private static final java.util.WeakHashMap<Activity, LauncherState> STATES = new java.util.WeakHashMap<>();
 
     private static synchronized LauncherState getOrCreateState(Activity activity) {
@@ -194,69 +186,24 @@ public class SnowfallHook implements IXposedHookLoadPackage {
 
     private static final class LauncherState {
         private WeakReference<Activity> activityRef;
-        private ShakeDetector shakeDetector;
-        private SensorManager sensorManager;
         private SnowView snowView;
-        private boolean initialized;
-        private long lastPageRefreshMs;
 
         synchronized void onResume(Activity activity) {
             activityRef = new WeakReference<>(activity);
-            if (!initialized) {
-                sensorManager = (SensorManager) activity.getSystemService(Context.SENSOR_SERVICE);
-                shakeDetector = new ShakeDetector(new ShakeDetector.Listener() {
-                    @Override
-                    public void onShake() {
-                        Activity a = activityRef != null ? activityRef.get() : null;
-                        if (a == null) return;
-                        a.runOnUiThread(new Runnable() {
-                            @Override
-                            public void run() {
-                                toggleMode(a);
-                            }
-                        });
-                    }
-                });
-                initialized = true;
-            }
-            if (shakeDetector != null && sensorManager != null) {
-                shakeDetector.register(sensorManager);
-            }
             attachOrRefresh(activity);
             if (snowView != null) snowView.onResume();
         }
 
         synchronized void onPause() {
-            if (shakeDetector != null && sensorManager != null) {
-                shakeDetector.unregister(sensorManager);
-            }
             if (snowView != null) snowView.onPause();
         }
 
         synchronized void onDestroy() {
-            if (shakeDetector != null && sensorManager != null) {
-                shakeDetector.unregister(sensorManager);
-            }
             detach();
-            initialized = false;
         }
 
-        synchronized void onTouch(android.view.MotionEvent ev) {
+        synchronized void onTouch(MotionEvent ev) {
             if (snowView != null) snowView.onTouchEventExternal(ev);
-        }
-
-        synchronized void onPageChanged(Activity activity) {
-            if (snowView == null) return;
-            long now = android.os.SystemClock.uptimeMillis();
-            if (now - lastPageRefreshMs < 250L) return;
-            lastPageRefreshMs = now;
-            snowView.refreshSurfacesForActivePage(activity);
-        }
-
-        private void toggleMode(Activity activity) {
-            if (snowView == null) attachOrRefresh(activity);
-            if (snowView == null) return;
-            snowView.onShakeToggle();
         }
 
         private void attachOrRefresh(Activity activity) {
@@ -266,7 +213,6 @@ public class SnowfallHook implements IXposedHookLoadPackage {
                 ViewGroup decor = (ViewGroup) root;
                 if (snowView == null) {
                     snowView = new SnowView(activity);
-                    snowView.setTag("GravitationSnowView");
                 }
                 if (snowView.getParent() != decor) {
                     try {
@@ -278,7 +224,6 @@ public class SnowfallHook implements IXposedHookLoadPackage {
                     decor.addView(snowView, lp);
                     GLog.i(TAG, "SnowView attached to decor");
                 }
-                snowView.refreshSurfacesForActivePage(activity);
             } catch (Throwable t) {
                 GLog.e(TAG, "attachOrRefresh failed", t);
             }
