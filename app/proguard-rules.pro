@@ -1,0 +1,2 @@
+-keep class com.snowfall.launcher.SnowfallHook { *; }
+-keep class com.snowfall.launcher.** { *; }

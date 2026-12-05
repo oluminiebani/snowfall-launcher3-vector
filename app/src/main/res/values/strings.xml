@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Snowfall</string>
+    <string name="app_desc">Winter snow overlay for Launcher3 (crDroid 12 / AOSP 16)</string>
+    <string name="xposed_description">Snowfall: gentle snow on Launcher3 desktop with accumulation on widgets/google bar/dock, wipe by swipe, shake to blow by tilt, shake again to drop down. Logs: SnowfallHook.</string>
+    <string-array name="xposed_scope">
+        <item>com.android.launcher3</item>
+        <item>com.google.android.apps.nexuslauncher</item>
+    </string-array>
+</resources>
