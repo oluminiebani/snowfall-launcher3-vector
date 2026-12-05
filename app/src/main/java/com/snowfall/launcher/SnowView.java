@@ -332,9 +332,9 @@ final class SnowView extends View implements SensorEventListener {
         surfaces.addAll(newSurfaces);
 
         // Background dusting pile near bottom (above dock if exists, else above nav area)
-        int bgTop = heightPx - dp(100);
-        if (dockPile != null) bgTop = dockPile.baseTop - dp(4);
-        bgTop = Math.max(dp(100), bgTop);
+        int bgTop = heightPx - dpInt(100);
+        if (dockPile != null) bgTop = dockPile.baseTop - dpInt(4);
+        bgTop = Math.max(dpInt(100), bgTop);
         if (backgroundPile == null || Math.abs(backgroundPile.baseTop - bgTop) > dp(20) || backgroundPile.right - backgroundPile.left != widthPx) {
             backgroundPile = new SurfacePile(0, bgTop, widthPx, dp(6f), SurfacePile.TYPE_BG, widthPx);
         } else {
